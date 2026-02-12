@@ -1,0 +1,316 @@
+; =========================
+; BREEDS & GLOBALS
+; =========================
+
+breed [ humans human ]
+breed [ zombies zombie ]
+
+globals [
+  time-of-day
+  day-length
+  days-survived
+  previous-time
+  possible-items
+  possible-attachments
+  zombie-drop-table
+  paused?
+]
+
+humans-own [
+  inventory
+  materials
+  health
+  attachments
+]
+
+; =========================
+; SETUP
+; =========================
+
+to setup
+  clear-all
+
+  set day-length 1440
+  set time-of-day 0
+  set previous-time 0
+  set days-survived 0
+  set paused? false
+
+  set possible-items [
+    "water" "food" "bandage" "knife" "pistol"
+    "bow" "arrows"
+    "axe" "machete" "crowbar"
+    "medkit" "jacket" "flashlight" "radio" "map"
+  ]
+
+  set possible-attachments [
+    "scope" "extended-mag" "silencer" "grip"
+    "bowstring" "stabilizer"
+  ]
+
+  set zombie-drop-table [
+    "stick"
+    "feather"
+    "stone"
+  ]
+
+  setup-human
+  reset-ticks
+
+  after-setup-start
+end
+
+to setup-human
+  let starting-items choose-starting-items
+  let starting-attachments choose-attachments
+
+  create-humans 1 [
+    set color blue
+    set size 1.2
+    setxy random-xcor random-ycor
+    set inventory starting-items
+    set materials []
+    set attachments starting-attachments
+    set health 15
+  ]
+end
+
+to-report choose-starting-items
+  let chosen user-choose-list
+    "Choose 5–10 starting items:"
+    possible-items
+  report chosen
+end
+
+to-report choose-attachments
+  let chosen user-choose-list
+    "Choose any attachments you want (optional):"
+    possible-attachments
+  report chosen
+end
+
+; =========================
+; AUTO-RUN AFTER SETUP
+; =========================
+
+to after-setup-start
+  no-display
+  while [ any? humans ] [
+    go
+  ]
+  display
+end
+
+; =========================
+; MAIN LOOP
+; =========================
+
+to go
+  if paused? [ stop ]
+
+  tick
+  update-time
+  spawn-zombies
+
+  ask humans [ human-behavior ]
+  ask zombies [ zombie-behavior ]
+
+  handle-collisions
+end
+
+; =========================
+; TIME & DAY/NIGHT
+; =========================
+
+to update-time
+  set previous-time time-of-day
+  set time-of-day (ticks mod day-length)
+
+  if previous-time > time-of-day [
+    set days-survived days-survived + 1
+  ]
+end
+
+; =========================
+; ZOMBIES
+; =========================
+
+to spawn-zombies
+  if ticks mod 50 = 0 [
+    create-zombies (1 + random 3) [
+      set color green
+      set size 1.2
+      setxy random-xcor random-ycor
+    ]
+  ]
+end
+
+to zombie-behavior
+  let target one-of humans
+  if target != nobody [
+    face target
+    fd (0.25 + random-float 0.15)
+  ]
+  rt random 10 - random 10
+end
+
+; =========================
+; HUMAN BEHAVIOR
+; =========================
+
+to human-behavior
+  let nearest-zombie min-one-of zombies [ distance myself ]
+
+  if nearest-zombie != nobody [
+    if distance nearest-zombie < 6 [
+      face nearest-zombie
+      rt (150 + random 60)
+    ]
+  ]
+
+  human-attack
+
+  fd 0.4
+end
+
+; =========================
+; COLLISIONS & DAMAGE
+; =========================
+
+to handle-collisions
+  ask humans [
+    if any? zombies-here [
+      set health health - 5
+      if health <= 0 [
+        user-message (word "YOU SURVIVED " days-survived " DAYS")
+        die
+      ]
+    ]
+  ]
+end
+
+; =========================
+; PAUSE SYSTEM
+; =========================
+
+to toggle-pause
+  set paused? not paused?
+end
+
+; =========================
+; INVENTORY STACK HELPERS (AMMO)
+; =========================
+
+to-report find-stack [item inv]
+  report first filter [i -> item = first i] inv
+end
+
+to-report update-stack [item amount inv]
+  let stack find-stack item inv
+
+  if stack = [] [
+    report lput (list item amount) inv
+  ]
+
+  let current (last stack)
+  let new-amount (current + amount)
+
+  if member? item ["arrows" "9mm"] [
+    if new-amount > 50 [
+      set new-amount 50
+    ]
+  ]
+
+  report replace-item (position stack inv) inv (list item new-amount)
+end
+
+to-report stack-amount [item]
+  let stack find-stack item inventory
+  if stack = [] [ report 0 ]
+  report last stack
+end
+
+to consume-ammo [item]
+  let stack find-stack item inventory
+  if stack != [] [
+    let new-amount (last stack - 1)
+    if new-amount < 0 [ set new-amount 0 ]
+    set inventory replace-item (position stack inventory) inventory (list item new-amount)
+  ]
+end
+
+to-report has-arrows?
+  report stack-amount "arrows" > 0
+end
+
+to-report has-9mm?
+  report stack-amount "9mm" > 0
+end
+
+; =========================
+; MATERIALS (INFINITE STACK)
+; =========================
+
+to-report update-material [item amount mats]
+  let stack first filter [i -> item = first i] mats
+
+  if stack = [] [
+    report lput (list item amount) mats
+  ]
+
+  let new-amount (last stack + amount)
+  report replace-item (position stack mats) mats (list item new-amount)
+end
+
+to remove-material [item amount]
+  let stack first filter [i -> item = first i] materials
+  if stack != [] [
+    let new-amount (last stack - amount)
+    if new-amount < 0 [ set new-amount 0 ]
+    set materials replace-item (position stack materials) materials (list item new-amount)
+  ]
+end
+
+to-report material-amount [item]
+  let stack first filter [i -> item = first i] materials
+  if stack = [] [ report 0 ]
+  report last stack
+end
+
+to give-material [item amount]
+  ask one-of humans [
+    set materials update-material item amount materials
+  ]
+end
+
+; =========================
+; WEAPON SELECTION
+; =========================
+
+to-report current-weapon
+  if member? "pistol" inventory and has-9mm? [
+    report "gun"
+  ]
+  if member? "bow" inventory and has-arrows? [
+    report "bow"
+  ]
+  if member? "axe" inventory or member? "machete" inventory or member? "crowbar" inventory [
+    report "melee"
+  ]
+  report "none"
+end
+
+; =========================
+; ATTACK LOGIC
+; =========================
+
+to human-attack
+  let weapon current-weapon
+
+  if weapon = "gun" [
+    gun-attack
+    stop
+  ]
+
+  if weapon = "bow" [
+    bow-attack
